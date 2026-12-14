@@ -16,10 +16,12 @@ import (
 	"github.com/hashicorp/hcl/v2"
 )
 
+// main runs the CLI with process arguments and propagates its exit status.
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// run dispatches a CLI subcommand and returns its process exit code.
 func run(args []string, out, errOut io.Writer) int {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
 		if _, err := fmt.Fprintln(out, "Usage: scaling-disco {plan|fetch} [options] PACKAGE [PACKAGE ...]"); err != nil {
@@ -77,6 +79,7 @@ func run(args []string, out, errOut io.Writer) int {
 	return 0
 }
 
+// reportError writes individual HCL diagnostics when available and returns a failure exit code.
 func reportError(errOut io.Writer, err error) int {
 	var diags hcl.Diagnostics
 	if errors.As(err, &diags) {
@@ -92,6 +95,7 @@ func reportError(errOut io.Writer, err error) int {
 	return 1
 }
 
+// writePlan lists resolved tasks with stable keys and dependencies without executing them.
 func writePlan(out io.Writer, machinePath, recipesDir string, requested []string) error {
 	selection, err := loadSelection(machinePath, recipesDir, requested)
 	if err != nil {

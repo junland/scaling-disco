@@ -6,6 +6,7 @@ import (
 	"testing"
 )
 
+// TestResolvePackages checks dependency ordering, deduplication, and separation of host and target builds.
 func TestResolvePackages(t *testing.T) {
 	hostHelper := packageID{host, "helper"}
 	targetHelper := packageID{target, "helper"}
@@ -24,6 +25,7 @@ func TestResolvePackages(t *testing.T) {
 	}
 }
 
+// TestResolveErrors checks that cycles and missing dependencies are reported without a partial order.
 func TestResolveErrors(t *testing.T) {
 	for _, tt := range []struct {
 		name, diagnostic string
@@ -46,6 +48,7 @@ func TestResolveErrors(t *testing.T) {
 	}
 }
 
+// TestExpandTasks checks task sequences for built-in templates and rejection of unknown templates.
 func TestExpandTasks(t *testing.T) {
 	id := packageID{target, "demo"}
 	dep := packageID{host, "helper"}
@@ -83,6 +86,7 @@ func TestExpandTasks(t *testing.T) {
 	}
 }
 
+// keyFor computes a task key and fails the test if any required input is missing.
 func keyFor(t *testing.T, step task, triple, buildHost string, keys map[taskID]string) string {
 	t.Helper()
 	key, err := taskKey(step, triple, buildHost, keys)
@@ -92,6 +96,7 @@ func keyFor(t *testing.T, step task, triple, buildHost string, keys map[taskID]s
 	return key
 }
 
+// TestTaskKeyEquivalentInputs checks that input ordering and undeclared environment values do not change a target key.
 func TestTaskKeyEquivalentInputs(t *testing.T) {
 	a, b := taskID{packageID{host, "a"}, "install"}, taskID{packageID{target, "b"}, "install"}
 	keys := map[taskID]string{a: "key-a", b: "key-b"}
@@ -110,6 +115,7 @@ func TestTaskKeyEquivalentInputs(t *testing.T) {
 	}
 }
 
+// TestTaskKeyInvalidation checks that changed inputs invalidate affected tasks and their dependents.
 func TestTaskKeyInvalidation(t *testing.T) {
 	type inputs struct {
 		fetch, build     task

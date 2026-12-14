@@ -19,6 +19,7 @@ const demoRecipe = `package "demo" {
   }
 }`
 
+// writeConfig writes a test fixture and returns its path, failing the test on a write error.
 func writeConfig(t *testing.T, dir, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -28,6 +29,7 @@ func writeConfig(t *testing.T, dir, name, contents string) string {
 	return path
 }
 
+// TestLoadConfig checks that the machine drives recipe expressions and that source checksums are normalized.
 func TestLoadConfig(t *testing.T) {
 	path := writeConfig(t, t.TempDir(), "board.hcl", "target = \"aarch64-linux-musl\"\nfeatures = { tls = true }\n")
 	m, err := loadMachine(path)
@@ -49,6 +51,7 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+// TestInvalidCatalog checks that malformed or invalid recipes are rejected with source locations.
 func TestInvalidCatalog(t *testing.T) {
 	for _, tt := range []struct {
 		name, input, diagnostic string
@@ -73,6 +76,7 @@ func TestInvalidCatalog(t *testing.T) {
 	}
 }
 
+// TestInvalidMachine checks that an invalid target triple is reported at its declaration.
 func TestInvalidMachine(t *testing.T) {
 	path := writeConfig(t, t.TempDir(), "board.hcl", `target = "aarch64"`)
 	_, err := loadMachine(path)
@@ -81,6 +85,7 @@ func TestInvalidMachine(t *testing.T) {
 	}
 }
 
+// TestLoadDocumentedExample checks that the README's machine and catalog load the demo package.
 func TestLoadDocumentedExample(t *testing.T) {
 	m, err := loadMachine("examples/board.hcl")
 	if err != nil {

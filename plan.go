@@ -15,6 +15,7 @@ type packageSelection struct {
 	order   []packageID
 }
 
+// loadSelection loads the machine and catalog, then resolves the packages needed by the requested targets.
 func loadSelection(machinePath, recipesDir string, requested []string) (packageSelection, error) {
 	m, err := loadMachine(machinePath)
 	if err != nil {
@@ -31,6 +32,7 @@ func loadSelection(machinePath, recipesDir string, requested []string) (packageS
 	return packageSelection{machine: m, catalog: catalog, order: order}, nil
 }
 
+// orderedPackages returns a sorted, deduplicated copy ordered by role and package name.
 func orderedPackages(ids []packageID) []packageID {
 	ids = slices.Clone(ids)
 	slices.SortFunc(ids, func(a, b packageID) int {
@@ -42,6 +44,7 @@ func orderedPackages(ids []packageID) []packageID {
 	return slices.Compact(ids)
 }
 
+// resolvePackages returns the dependency-first order for the requested targets, keeping host and target builds distinct.
 func resolvePackages(catalog map[string]recipe, requested []string) ([]packageID, error) {
 	active := make(map[packageID]int)
 	done := make(map[packageID]bool)
@@ -98,6 +101,7 @@ type taskID struct {
 	Step    string
 }
 
+// String returns the task identifier in role:package:step form.
 func (id taskID) String() string { return id.Package.String() + ":" + id.Step }
 
 type task struct {
@@ -111,6 +115,7 @@ type task struct {
 	Deps    []taskID          `json:"-"`
 }
 
+// expandTasks builds the package's task sequence and links its first build step to dependency installs.
 func expandTasks(id packageID, r recipe, triple string) ([]task, error) {
 	fetch := taskID{id, "fetch"}
 	unpack := taskID{id, "unpack"}
@@ -153,6 +158,8 @@ func expandTasks(id packageID, r recipe, triple string) ([]task, error) {
 
 const taskKeyVersion = 1
 
+// taskKey hashes a task's declared inputs and resolved dependency keys.
+// Only host tasks include the build host identity directly.
 func taskKey(t task, triple, buildHost string, keys map[taskID]string) (string, error) {
 	dependencies := make([]string, 0, len(t.Deps))
 	for _, dep := range t.Deps {

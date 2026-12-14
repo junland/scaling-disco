@@ -33,6 +33,7 @@ type packageID struct {
 	Name string
 }
 
+// String returns the package identifier in role:name form.
 func (p packageID) String() string { return string(p.Role) + ":" + p.Name }
 
 type source struct {
@@ -90,6 +91,7 @@ var (
 	targetTriple = regexp.MustCompile(`^[a-zA-Z0-9_]+(-[a-zA-Z0-9_.]+){2,}$`)
 )
 
+// readHCL parses a regular file and preserves HCL source locations in diagnostics.
 func readHCL(path string) (*hcl.File, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -105,6 +107,7 @@ func readHCL(path string) (*hcl.File, error) {
 	return file, nil
 }
 
+// loadMachine reads a machine definition and validates its target triple.
 func loadMachine(path string) (machine, error) {
 	var config struct {
 		Target      string          `hcl:"target"`
@@ -124,6 +127,7 @@ func loadMachine(path string) (machine, error) {
 	return machine{Target: config.Target, Features: config.Features}, nil
 }
 
+// loadCatalog evaluates HCL recipes in one directory against the machine and rejects duplicate package names.
 func loadCatalog(dir string, m machine) (map[string]recipe, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -172,6 +176,7 @@ func loadCatalog(dir string, m machine) (map[string]recipe, error) {
 	return catalog, nil
 }
 
+// decodeRecipe validates the package metadata, source, and dependency roles before building a recipe.
 func decodeRecipe(block recipeBlock, ctx *hcl.EvalContext) (recipe, error) {
 	if !packageName.MatchString(block.Name) {
 		return recipe{}, fmt.Errorf("%s: invalid package name %q", block.Range, block.Name)
@@ -209,6 +214,7 @@ func decodeRecipe(block recipeBlock, ctx *hcl.EvalContext) (recipe, error) {
 	}, nil
 }
 
+// normalizeSHA256 accepts a 64-digit hexadecimal SHA-256 digest and returns it in lowercase.
 func normalizeSHA256(digest string) (string, error) {
 	sum, err := hex.DecodeString(digest)
 	if err != nil || len(sum) != sha256.Size {
@@ -217,6 +223,7 @@ func normalizeSHA256(digest string) (string, error) {
 	return hex.EncodeToString(sum), nil
 }
 
+// decodeTemplate evaluates the parameters for a supported build template without executing its commands.
 func decodeTemplate(pkg string, block templateBlock, ctx *hcl.EvalContext) (buildTemplate, error) {
 	switch block.Name {
 	case "autotools":

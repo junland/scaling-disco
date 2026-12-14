@@ -18,6 +18,7 @@ type packageSource struct {
 	source
 }
 
+// selectSources keeps the first source for each digest in dependency order.
 func selectSources(selection packageSelection) []packageSource {
 	seen := make(map[string]bool)
 	var sources []packageSource
@@ -31,6 +32,7 @@ func selectSources(selection packageSelection) []packageSource {
 	return sources
 }
 
+// writeFetch resolves the selected packages before accessing the cache and reports paths only after all sources are verified.
 func writeFetch(ctx context.Context, out io.Writer, machinePath, recipesDir, cacheDir string, requested []string) error {
 	selection, err := loadSelection(machinePath, recipesDir, requested)
 	if err != nil {
@@ -53,6 +55,7 @@ func writeFetch(ctx context.Context, out io.Writer, machinePath, recipesDir, cac
 	return nil
 }
 
+// cacheEntryPath derives a cache path from a validated digest rather than a source URL.
 func cacheEntryPath(cacheDir, digest string) (string, error) {
 	normalized, err := normalizeSHA256(digest)
 	if err != nil {
@@ -61,6 +64,8 @@ func cacheEntryPath(cacheDir, digest string) (string, error) {
 	return filepath.Join(cacheDir, "sha256", normalized), nil
 }
 
+// verifyCacheEntry compares a regular file's SHA-256 digest against its filename.
+// A missing file reports a cache miss; an invalid entry returns an error.
 func verifyCacheEntry(path string) (bool, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -88,6 +93,7 @@ func verifyCacheEntry(path string) (bool, error) {
 	return true, nil
 }
 
+// newFetchClient sets a finite request deadline and preserves the encoded response bytes for hashing.
 func newFetchClient() *http.Client {
 	return &http.Client{
 		Timeout: 5 * time.Minute,
@@ -98,6 +104,7 @@ func newFetchClient() *http.Client {
 	}
 }
 
+// cacheSource returns the path of a verified source and downloads it only on a cache miss.
 func cacheSource(ctx context.Context, client *http.Client, cacheDir string, src source) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -118,6 +125,7 @@ func cacheSource(ctx context.Context, client *http.Client, cacheDir string, src 
 	return path, nil
 }
 
+// downloadSource stages and verifies a response before publishing it without replacing an existing entry.
 func downloadSource(ctx context.Context, client *http.Client, rawURL, path string) (err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -197,6 +205,7 @@ func downloadSource(ctx context.Context, client *http.Client, rawURL, path strin
 	return nil
 }
 
+// sourceHTTPError classifies transfer failures without exposing URLs from the original error.
 func sourceHTTPError(action string, err error) error {
 	// HTTP errors can include the original or redirected URL, including secrets.
 	switch {

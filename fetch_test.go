@@ -17,6 +17,7 @@ import (
 	"testing"
 )
 
+// TestSelectSources checks that duplicate digests are skipped without changing dependency order.
 func TestSelectSources(t *testing.T) {
 	helper := source{URL: "https://example.invalid/helper", SHA256: strings.Repeat("a", 64)}
 	runtime := source{URL: "https://example.invalid/runtime", SHA256: strings.Repeat("b", 64)}
@@ -40,6 +41,7 @@ func TestSelectSources(t *testing.T) {
 	}
 }
 
+// TestVerifyCacheEntry covers misses, valid blobs, and rejection of corrupt files and symlinks.
 func TestVerifyCacheEntry(t *testing.T) {
 	const contents = "verified source"
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
@@ -95,6 +97,7 @@ func TestVerifyCacheEntry(t *testing.T) {
 	}
 }
 
+// TestCacheSourceTransfers checks that encoded bytes are preserved and failed downloads leave no new files.
 func TestCacheSourceTransfers(t *testing.T) {
 	const contents = "complete source"
 	var compressed bytes.Buffer
@@ -176,16 +179,19 @@ func TestCacheSourceTransfers(t *testing.T) {
 
 type testRoundTripper func(*http.Request) (*http.Response, error)
 
+// RoundTrip forwards the request to the test's transport function.
 func (f testRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
 type failingResponseBody struct{ io.Reader }
 
+// Close simulates a response body that fails to close after reading.
 func (failingResponseBody) Close() error {
 	return errors.New("failed to close response")
 }
 
+// TestCacheSourceResponseCloseFailure checks that a body close error prevents publication even if the bytes match.
 func TestCacheSourceResponseCloseFailure(t *testing.T) {
 	const contents = "verified source"
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
@@ -203,6 +209,7 @@ func TestCacheSourceResponseCloseFailure(t *testing.T) {
 	}
 }
 
+// TestCacheSourcePublicationRace checks that a verified entry published by a competing download is not replaced.
 func TestCacheSourcePublicationRace(t *testing.T) {
 	const contents = "verified source"
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
@@ -246,6 +253,7 @@ func TestCacheSourcePublicationRace(t *testing.T) {
 	}
 }
 
+// TestCacheSourceCancellation checks that a canceled request does not publish an entry.
 func TestCacheSourceCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

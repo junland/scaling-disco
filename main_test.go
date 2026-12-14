@@ -19,10 +19,12 @@ import (
 
 type failingWriter struct{}
 
+// Write rejects all output to simulate an unavailable stream.
 func (failingWriter) Write([]byte) (int, error) {
 	return 0, errors.New("output unavailable")
 }
 
+// TestHelpWriteFailure checks that unwritable help streams cause a nonzero exit.
 func TestHelpWriteFailure(t *testing.T) {
 	var diagnostics bytes.Buffer
 	if code := run([]string{"--help"}, failingWriter{}, &diagnostics); code == 0 ||
@@ -34,6 +36,7 @@ func TestHelpWriteFailure(t *testing.T) {
 	}
 }
 
+// TestPlanExample checks the example graph and verifies identical output for equivalent package selections.
 func TestPlanExample(t *testing.T) {
 	args := []string{"plan", "--machine", "examples/board.hcl", "--recipes", "examples/recipes"}
 	var out, diagnostics bytes.Buffer
@@ -80,6 +83,7 @@ target:demo:install deps=target:demo:build
 	}
 }
 
+// TestPlanErrors checks that invalid inputs produce diagnostics instead of partial plans.
 func TestPlanErrors(t *testing.T) {
 	dir := t.TempDir()
 	writeConfig(t, dir, "broken.hcl", `package "broken" {`)
@@ -99,6 +103,7 @@ func TestPlanErrors(t *testing.T) {
 	}
 }
 
+// TestPlanDoesNotExecute checks that planning neither fetches sources nor runs recipe commands.
 func TestPlanDoesNotExecute(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -134,6 +139,7 @@ func TestPlanDoesNotExecute(t *testing.T) {
 	}
 }
 
+// fetchRecipe builds an HCL fixture whose commands would leave a marker if accidentally executed.
 func fetchRecipe(name, sourceURL, digest, dependencies string) string {
 	return fmt.Sprintf(`package %q {
   version = "1.0"
@@ -150,6 +156,7 @@ func fetchRecipe(name, sourceURL, digest, dependencies string) string {
 `, name, sourceURL, digest, dependencies)
 }
 
+// TestFetchCLI checks recursive fetching, checksum deduplication, and reuse without network access.
 func TestFetchCLI(t *testing.T) {
 	const helper, runtime = "helper source", "runtime source"
 	var requests atomic.Int32
@@ -213,6 +220,7 @@ func TestFetchCLI(t *testing.T) {
 	}
 }
 
+// TestFetchCLIErrors checks that failed requests and invalid graphs report errors without exposing URL secrets.
 func TestFetchCLIErrors(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
