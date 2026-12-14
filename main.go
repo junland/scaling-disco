@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/hashicorp/hcl/v2"
 )
@@ -18,20 +21,26 @@ func main() {
 
 func run(args []string, out, errOut io.Writer) int {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Fprintln(out, "Usage: scaling-disco plan [options] PACKAGE [PACKAGE ...]")
+		fmt.Fprintln(out, "Usage: scaling-disco {plan|fetch} [options] PACKAGE [PACKAGE ...]")
 		return 0
 	}
-	if len(args) == 0 || args[0] != "plan" {
-		fmt.Fprintln(errOut, "Expected the plan command. See scaling-disco --help.")
+	if len(args) == 0 || (args[0] != "plan" && args[0] != "fetch") {
+		fmt.Fprintln(errOut, "Expected the plan or fetch command. See scaling-disco --help.")
 		return 2
 	}
 
-	flags := flag.NewFlagSet("plan", flag.ContinueOnError)
+	fetch := args[0] == "fetch"
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	machine := flags.String("machine", "", "HCL machine file (required)")
 	recipes := flags.String("recipes", "", "directory of HCL package recipes (required)")
+	var cacheDir, cacheUsage string
+	if fetch {
+		flags.StringVar(&cacheDir, "cache", "", "directory for verified source files (required)")
+		cacheUsage = " --cache DIR"
+	}
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: scaling-disco plan --machine FILE --recipes DIR PACKAGE [PACKAGE ...]")
+		fmt.Fprintf(flags.Output(), "Usage: scaling-disco %s --machine FILE --recipes DIR%s PACKAGE [PACKAGE ...]\n", flags.Name(), cacheUsage)
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args[1:]); err != nil {
@@ -40,12 +49,20 @@ func run(args []string, out, errOut io.Writer) int {
 		}
 		return 2
 	}
-	if *machine == "" || *recipes == "" || flags.NArg() == 0 {
+	if *machine == "" || *recipes == "" || (fetch && cacheDir == "") || flags.NArg() == 0 {
 		flags.Usage()
 		return 2
 	}
 
-	if err := writePlan(out, *machine, *recipes, flags.Args()); err != nil {
+	var err error
+	if fetch {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = writeFetch(ctx, out, *machine, *recipes, cacheDir, flags.Args())
+	} else {
+		err = writePlan(out, *machine, *recipes, flags.Args())
+	}
+	if err != nil {
 		var diags hcl.Diagnostics
 		if errors.As(err, &diags) {
 			for _, diag := range diags {

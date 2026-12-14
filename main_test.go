@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -111,5 +114,127 @@ func TestPlanDoesNotExecute(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected no recipe command side effect, stat returned %v", err)
+	}
+}
+
+func fetchRecipe(name, sourceURL, digest, dependencies string) string {
+	return fmt.Sprintf(`package %q {
+  version = "1.0"
+  source {
+    url    = %q
+    sha256 = %q
+  }
+  %s
+  template "script" {
+    build   = "echo build > \"$FETCH_TEST_MARKER\""
+    install = "echo install > \"$FETCH_TEST_MARKER\""
+  }
+}
+`, name, sourceURL, digest, dependencies)
+}
+
+func TestFetchCLI(t *testing.T) {
+	const helper, runtime = "helper source", "runtime source"
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch r.URL.Path {
+		case "/helper":
+			io.WriteString(w, helper)
+		case "/runtime":
+			io.WriteString(w, runtime)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	recipes, cache := t.TempDir(), t.TempDir()
+	marker := filepath.Join(recipes, "command-ran")
+	t.Setenv("FETCH_TEST_MARKER", marker)
+	helperDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(helper)))
+	runtimeDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(runtime)))
+	writeConfig(t, recipes, "recipes.hcl",
+		fetchRecipe("demo", server.URL+"/duplicate", helperDigest, `dependency "target" "runtime" {}`)+
+			fetchRecipe("runtime", server.URL+"/runtime", runtimeDigest, `dependency "host" "helper" {}
+  dependency "target" "helper" {}`)+
+			fetchRecipe("helper", server.URL+"/helper", helperDigest, "")+
+			fetchRecipe("unrelated", server.URL+"/unrelated", strings.Repeat("0", 64), ""))
+
+	args := []string{"fetch", "--machine", "examples/board.hcl", "--recipes", recipes, "--cache", cache, "demo"}
+	helperPath := filepath.Join(cache, "sha256", helperDigest)
+	runtimePath := filepath.Join(cache, "sha256", runtimeDigest)
+	want := fmt.Sprintf("sha256=%s path=%q\nsha256=%s path=%q\n", helperDigest, helperPath, runtimeDigest, runtimePath)
+	for _, state := range []string{"cold", "warm"} {
+		t.Run(state, func(t *testing.T) {
+			var out, diagnostics bytes.Buffer
+			if code := run(args, &out, &diagnostics); code != 0 || diagnostics.Len() != 0 || out.String() != want {
+				t.Fatalf("fetch returned %d, stdout=%q, stderr=%q; want %q", code, &out, &diagnostics, want)
+			}
+			if got := requests.Load(); got != 2 {
+				t.Fatalf("expected two total requests (no warm downloads), got %d", got)
+			}
+		})
+	}
+	for path, want := range map[string]string{helperPath: helper, runtimePath: runtime} {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != want {
+			t.Errorf("cache file %s = %q, %v; want raw source bytes", path, data, err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(cache, "sha256"))
+	if err != nil || len(entries) != 2 {
+		t.Errorf("expected only two source blobs in cache, got %v, %v", entries, err)
+	}
+	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no recipe command side effect, stat returned %v", err)
+	}
+}
+
+func TestFetchCLIErrors(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Location", "https://redirect-user:redirect-password@localhost/%zz?token=redirect-token")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+	srcURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcURL.User = url.UserPassword("source-user", "source-password")
+	srcURL.RawQuery = "token=source-token"
+
+	for _, tt := range []struct {
+		name, dependencies, diagnostic string
+		requests                       int32
+	}{
+		{"missing dependency", `dependency "host" "absent" {}`, "requires host:absent: missing recipe", 0},
+		{"HTTP failure", "", "fetch target:demo: request source", 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			recipes := t.TempDir()
+			writeConfig(t, recipes, "demo.hcl", fetchRecipe("demo", srcURL.String(), strings.Repeat("0", 64), tt.dependencies))
+			cache := filepath.Join(t.TempDir(), "source-cache")
+			before := requests.Load()
+			var out, diagnostics bytes.Buffer
+			code := run([]string{"fetch", "--machine", "examples/board.hcl", "--recipes", recipes, "--cache", cache, "demo"}, &out, &diagnostics)
+			if code == 0 || out.Len() != 0 || !strings.Contains(diagnostics.String(), tt.diagnostic) {
+				t.Fatalf("expected failure with diagnostic %q and no output, got %d, stdout=%q, stderr=%q", tt.diagnostic, code, &out, &diagnostics)
+			}
+			for _, secret := range []string{"source-user", "source-password", "source-token", "redirect-user", "redirect-password", "redirect-token"} {
+				if strings.Contains(diagnostics.String(), secret) {
+					t.Errorf("diagnostic exposed URL credentials or query values: %q", &diagnostics)
+					break
+				}
+			}
+			if got := requests.Load() - before; got != tt.requests {
+				t.Errorf("got %d requests, want %d", got, tt.requests)
+			}
+			if _, err := os.Lstat(cache); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("failed fetch created a cache: %v", err)
+			}
+		})
 	}
 }

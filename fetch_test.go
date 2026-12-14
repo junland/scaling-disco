@@ -1,8 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -85,5 +92,145 @@ func TestVerifyCacheEntry(t *testing.T) {
 	}
 	if link, err := os.Readlink(path); err != nil || link != file {
 		t.Fatalf("lookup changed the link: %q, %v", link, err)
+	}
+}
+
+func TestCacheSourceTransfers(t *testing.T) {
+	const contents = "complete source"
+	var compressed bytes.Buffer
+	compressor := gzip.NewWriter(&compressed)
+	if _, err := io.WriteString(compressor, contents); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressor.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, body, encoding, diagnostic string
+		status, length                   int
+	}{
+		{name: "verified", body: contents, status: http.StatusOK},
+		{name: "raw encoding", body: compressed.String(), encoding: "gzip", status: http.StatusOK},
+		{name: "HTTP error", status: http.StatusBadGateway, diagnostic: "HTTP status 502"},
+		{name: "truncated", body: contents[:4], status: http.StatusOK, length: len(contents), diagnostic: "incomplete response"},
+		{name: "checksum mismatch", body: "different source", status: http.StatusOK, diagnostic: "SHA-256 mismatch"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tt.length != 0 {
+					w.Header().Set("Content-Length", fmt.Sprint(tt.length))
+				}
+				if tt.encoding != "" {
+					w.Header().Set("Content-Encoding", tt.encoding)
+				}
+				w.WriteHeader(tt.status)
+				io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+			client := newFetchClient()
+			defer client.CloseIdleConnections()
+
+			expected := contents
+			if tt.encoding != "" {
+				expected = tt.body
+			}
+			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(expected)))
+			cache := t.TempDir()
+			dir := filepath.Join(cache, "sha256")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			const previous = "previously verified source"
+			previousDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(previous)))
+			previousPath := writeConfig(t, dir, previousDigest, previous)
+
+			path, err := cacheSource(context.Background(), client, cache, source{URL: server.URL, SHA256: digest})
+			if tt.diagnostic == "" {
+				if err != nil || path != filepath.Join(dir, digest) {
+					t.Fatalf("cacheSource = %q, %v", path, err)
+				}
+				if data, err := os.ReadFile(path); err != nil || string(data) != expected {
+					t.Fatalf("cached bytes = %q, %v", data, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.diagnostic) || path != "" {
+				t.Fatalf("expected %q and no path; got %q, %v", tt.diagnostic, path, err)
+			}
+
+			if data, err := os.ReadFile(previousPath); err != nil || string(data) != previous {
+				t.Fatalf("previous cache entry was affected: %q, %v", data, err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if entry.Name() != previousDigest && (tt.diagnostic != "" || entry.Name() != digest) {
+					t.Errorf("unexpected cache file %q", entry.Name())
+				}
+			}
+		})
+	}
+}
+
+func TestCacheSourcePublicationRace(t *testing.T) {
+	const contents = "verified source"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
+	cache := t.TempDir()
+	dir := filepath.Join(cache, "sha256")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, digest)
+	winner := make(chan os.FileInfo, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			http.Error(w, "could not publish competing entry", http.StatusInternalServerError)
+			return
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			http.Error(w, "could not stat competing entry", http.StatusInternalServerError)
+			return
+		}
+		winner <- info
+		io.WriteString(w, contents)
+	}))
+	defer server.Close()
+	client := newFetchClient()
+	defer client.CloseIdleConnections()
+
+	got, err := cacheSource(context.Background(), client, cache, source{URL: server.URL, SHA256: digest})
+	if err != nil || got != path {
+		t.Fatalf("expected the winning cache entry, got %q, %v", got, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || !os.SameFile(info, <-winner) {
+		t.Fatalf("competing cache entry was replaced: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected only the winning cache entry, got %v, %v", entries, err)
+	}
+}
+
+func TestCacheSourceCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		cancel()
+	}))
+	defer server.Close()
+	client := newFetchClient()
+	defer client.CloseIdleConnections()
+	cache := t.TempDir()
+	digest := fmt.Sprintf("%x", sha256.Sum256(nil))
+	path, err := cacheSource(ctx, client, cache, source{URL: server.URL, SHA256: digest})
+	if path != "" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled fetch without a path, got %q, %v", path, err)
+	}
+	final, _ := cacheEntryPath(cache, digest)
+	if _, err := os.Lstat(final); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("canceled download published an entry: %v", err)
 	}
 }

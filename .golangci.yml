@@ -1,0 +1,26 @@
+version: "2"
+
+linters:
+  enable:
+    - godoclint   # Enforces Go doc comment conventions
+    - revive      # Checks for missing comments on exported items
+    - nolintlint  # Validates //nolint directives
+    - misspell    # Catches typos in comments
+    - godot       # Requires periods at the end of sentences in comments
+    - gocritic    # Flags commented-out code
+
+  settings:
+    nolintlint:
+      require-explanation: true # Forces a reason, e.g., //nolint:errcheck // handled upstream
+      require-specific: true    # Forbids bare //nolint tags
+    gocritic:
+      enabled-checks:
+        - commentedOutCode
+
+  exclusions:
+    rules:
+      # Optional: skip strict doc checks in test files
+      - path: _test\.go$
+        linters:
+          - godoclint
+          - revive
