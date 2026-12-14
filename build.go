@@ -37,9 +37,7 @@ func nativeCompiler(ctx context.Context, target string) (string, error) {
 	if !filepath.IsAbs(cc) {
 		return "", fmt.Errorf("native compiler must have an absolute path, got %q", cc)
 	}
-	cmd := exec.CommandContext(ctx, cc, "-dumpmachine")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C"}
-	output, err := cmd.Output()
+	output, err := probeNativeCompiler(ctx, cc, os.Getenv("PATH"))
 	if err != nil {
 		return "", fmt.Errorf("query native compiler with cc -dumpmachine: %w", err)
 	}

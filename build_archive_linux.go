@@ -75,6 +75,7 @@ func unpackBuildTar(input io.Reader, dest string, maxBytes int64, maxEntries int
 	stream := &io.LimitedReader{R: input, N: maxBytes + 1}
 	tr := tar.NewReader(stream)
 	seen := make(map[string]bool)
+	entries := 0
 	for {
 		header, err := tr.Next()
 		if stream.N == 0 {
@@ -86,13 +87,26 @@ func unpackBuildTar(input io.Reader, dest string, maxBytes int64, maxEntries int
 			if stream.N == 0 {
 				return fmt.Errorf("archive exceeds %d expanded bytes", maxBytes)
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			if maxBytes+1-stream.N < 1024 {
+				return errors.New("tar archive is missing its end markers")
+			}
+			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("read tar header: %w", err)
 		}
-		if len(seen) == maxEntries {
+		if entries == maxEntries {
 			return fmt.Errorf("archive exceeds %d entries", maxEntries)
+		}
+		entries++
+		if header.Typeflag == tar.TypeXGlobalHeader {
+			if err := validateGlobalPAXRecords(header); err != nil {
+				return err
+			}
+			continue
 		}
 		name := path.Clean(header.Name)
 		if path.IsAbs(header.Name) || name == ".." || strings.HasPrefix(name, "../") || header.Name == "" {
@@ -109,6 +123,16 @@ func unpackBuildTar(input io.Reader, dest string, maxBytes int64, maxEntries int
 			return fmt.Errorf("extract tar entry %q: %w", header.Name, err)
 		}
 	}
+}
+
+// validateGlobalPAXRecords rejects metadata that could redirect or reshape extracted entries.
+func validateGlobalPAXRecords(header *tar.Header) error {
+	for key := range header.PAXRecords {
+		if key == "path" || key == "linkpath" || key == "size" || strings.HasPrefix(key, "GNU.sparse.") {
+			return fmt.Errorf("unsupported global PAX record %q", key)
+		}
+	}
+	return nil
 }
 
 // checkTarPadding reads to gzip EOF and permits only zero padding after the tar end marker.

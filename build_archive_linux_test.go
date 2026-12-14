@@ -118,6 +118,38 @@ func TestExtractBuildArchiveRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+// TestExtractBuildArchiveAcceptsGitPAXMetadata checks ordinary Git archive metadata and valid empty tar files.
+func TestExtractBuildArchiveAcceptsGitPAXMetadata(t *testing.T) {
+	raw := tarFixture(t,
+		archiveFixtureEntry{header: tar.Header{
+			Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader,
+			PAXRecords: map[string]string{"commentary": "This is a test archive."},
+		}},
+		archiveFixtureEntry{tar.Header{Name: "source"}, "contents"},
+	)
+	if err := unpackBuildTar(bytes.NewReader(raw), t.TempDir(), buildArchiveMaxBytes, buildArchiveMaxEntries); err != nil {
+		t.Fatalf("Git-style global PAX metadata rejected: %v", err)
+	}
+	if err := unpackBuildTar(bytes.NewReader(tarFixture(t)), t.TempDir(), buildArchiveMaxBytes, buildArchiveMaxEntries); err != nil {
+		t.Fatalf("valid empty tar rejected: %v", err)
+	}
+	if err := unpackBuildTar(bytes.NewReader(nil), t.TempDir(), buildArchiveMaxBytes, buildArchiveMaxEntries); err == nil ||
+		!strings.Contains(err.Error(), "missing its end markers") {
+		t.Fatalf("empty stream accepted as tar: %v", err)
+	}
+	unsafe := tarFixture(t,
+		archiveFixtureEntry{header: tar.Header{
+			Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader,
+			PAXRecords: map[string]string{"path": "../escaped"},
+		}},
+		archiveFixtureEntry{tar.Header{Name: "safe"}, "contents"},
+	)
+	if err := unpackBuildTar(bytes.NewReader(unsafe), t.TempDir(), buildArchiveMaxBytes, buildArchiveMaxEntries); err == nil ||
+		!strings.Contains(err.Error(), "unsupported global PAX record") {
+		t.Fatalf("global path override accepted: %v", err)
+	}
+}
+
 // TestUnpackBuildTarLimits checks exact boundaries for expanded data and entry count.
 func TestUnpackBuildTarLimits(t *testing.T) {
 	raw := tarFixture(t,

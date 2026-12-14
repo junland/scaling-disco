@@ -13,9 +13,20 @@ import (
 	"time"
 )
 
+const maxSourceBytes int64 = 1 << 30
+
 type packageSource struct {
 	pkg packageID
 	source
+}
+
+// hashSource computes a digest while stopping reads when its context is canceled.
+func hashSource(ctx context.Context, src io.Reader) (string, error) {
+	hash := sha256.New()
+	if _, err := io.Copy(hash, contextReader{ctx: ctx, Reader: src}); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
 // selectSources keeps the first source for each digest in dependency order.
@@ -49,6 +60,9 @@ func writeFetch(ctx context.Context, out io.Writer, machinePath, recipesDir, cac
 		}
 		fmt.Fprintf(&listing, "sha256=%s path=%q\n", entry.SHA256, path)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, err := io.WriteString(out, listing.String()); err != nil {
 		return fmt.Errorf("write fetch results: %w", err)
 	}
@@ -66,7 +80,10 @@ func cacheEntryPath(cacheDir, digest string) (string, error) {
 
 // verifyCacheEntry compares a regular file's SHA-256 digest against its filename.
 // A missing file reports a cache miss; an invalid entry returns an error.
-func verifyCacheEntry(path string) (bool, error) {
+func verifyCacheEntry(ctx context.Context, path string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -82,12 +99,14 @@ func verifyCacheEntry(path string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("open cache entry %q: %w", path, err)
 	}
-	hash := sha256.New()
-	_, err = io.Copy(hash, file)
-	if err := errors.Join(err, file.Close()); err != nil {
+	digest, hashErr := hashSource(ctx, file)
+	if err := errors.Join(hashErr, file.Close()); err != nil {
 		return false, fmt.Errorf("read cache entry %q: %w", path, err)
 	}
-	if fmt.Sprintf("%x", hash.Sum(nil)) != filepath.Base(path) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if digest != filepath.Base(path) {
 		return false, fmt.Errorf("cache entry %q failed SHA-256 verification; inspect or remove it", path)
 	}
 	return true, nil
@@ -113,12 +132,12 @@ func cacheSource(ctx context.Context, client *http.Client, cacheDir string, src 
 	if err != nil {
 		return "", err
 	}
-	hit, err := verifyCacheEntry(path)
+	hit, err := verifyCacheEntry(ctx, path)
 	if err != nil {
 		return "", err
 	}
 	if !hit {
-		if err := downloadSource(ctx, client, src.URL, path); err != nil {
+		if err := downloadSource(ctx, client, src.URL, path, maxSourceBytes); err != nil {
 			return "", err
 		}
 	}
@@ -126,7 +145,7 @@ func cacheSource(ctx context.Context, client *http.Client, cacheDir string, src 
 }
 
 // downloadSource stages and verifies a response before publishing it without replacing an existing entry.
-func downloadSource(ctx context.Context, client *http.Client, rawURL, path string) (err error) {
+func downloadSource(ctx context.Context, client *http.Client, rawURL, path string, maxBytes int64) (err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return errors.New("invalid HTTP source URL")
@@ -171,16 +190,22 @@ func downloadSource(ctx context.Context, client *http.Client, rawURL, path strin
 	}()
 
 	hash := sha256.New()
-	_, copyErr := io.Copy(io.MultiWriter(temp, hash), body)
+	_, copyErr := copySourceWithinLimit(io.MultiWriter(temp, hash), body, maxBytes)
 	if copyErr != nil {
 		var diskErr *os.PathError
-		if errors.As(copyErr, &diskErr) && diskErr.Path == temp.Name() {
+		if !errors.Is(copyErr, errSourceTooLarge) && errors.As(copyErr, &diskErr) && diskErr.Path == temp.Name() {
 			copyErr = fmt.Errorf("write temporary cache file: %w", diskErr)
-		} else {
+		} else if !errors.Is(copyErr, errSourceTooLarge) {
 			copyErr = sourceHTTPError("read source response", copyErr)
 		}
 	}
+	if errors.Is(copyErr, errSourceTooLarge) {
+		copyErr = fmt.Errorf("source exceeds the %d-byte download limit", maxBytes)
+	}
 	if err := errors.Join(copyErr, temp.Close(), closeBody()); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if got, want := fmt.Sprintf("%x", hash.Sum(nil)), filepath.Base(path); got != want {
@@ -192,7 +217,7 @@ func downloadSource(ctx context.Context, client *http.Client, rawURL, path strin
 	if err := os.Link(temp.Name(), path); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			// A concurrent fetch may have published this digest first.
-			hit, verifyErr := verifyCacheEntry(path)
+			hit, verifyErr := verifyCacheEntry(ctx, path)
 			if verifyErr != nil {
 				return verifyErr
 			}
@@ -203,6 +228,33 @@ func downloadSource(ctx context.Context, client *http.Client, rawURL, path strin
 		return fmt.Errorf("publish cache entry: %w", err)
 	}
 	return nil
+}
+
+var errSourceTooLarge = errors.New("source exceeds download size limit")
+
+// copySourceWithinLimit copies at most one byte beyond the limit to detect oversized input.
+func copySourceWithinLimit(dst io.Writer, src io.Reader, limit int64) (int64, error) {
+	n, err := io.Copy(dst, io.LimitReader(src, limit+1))
+	if err != nil {
+		return n, err
+	}
+	if n > limit {
+		return n, fmt.Errorf("%w of %d bytes", errSourceTooLarge, limit)
+	}
+	return n, nil
+}
+
+type contextReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+// Read stops streaming when the operation context is canceled.
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
 }
 
 // sourceHTTPError classifies transfer failures without exposing URLs from the original error.

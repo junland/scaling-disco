@@ -20,6 +20,9 @@ func buildNative(ctx context.Context, out, errOut io.Writer, selection packageSe
 	if err != nil {
 		return fmt.Errorf("resolve build output: %w", err)
 	}
+	if needsStagedHostTools(selection) && strings.ContainsRune(root, os.PathListSeparator) {
+		return fmt.Errorf("build output path %q contains the PATH separator %q, which is unsupported with host tool dependencies", root, os.PathListSeparator)
+	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return fmt.Errorf("create build output: %w", err)
 	}
@@ -29,7 +32,7 @@ func buildNative(ctx context.Context, out, errOut io.Writer, selection packageSe
 	}
 	defer func() {
 		if err != nil {
-			if cleanupErr := os.RemoveAll(runDir); cleanupErr != nil {
+			if cleanupErr := removeBuildRun(runDir); cleanupErr != nil {
 				err = errors.Join(err, fmt.Errorf("clean up build run: %w", cleanupErr))
 			}
 		}
@@ -42,6 +45,9 @@ func buildNative(ctx context.Context, out, errOut io.Writer, selection packageSe
 	trees, err := prepareBuildTrees(ctx, selection, archivesDir, runDir)
 	if err != nil {
 		return err
+	}
+	if err := os.RemoveAll(archivesDir); err != nil {
+		return fmt.Errorf("remove private source archives: %w", err)
 	}
 	var listing strings.Builder
 	for _, id := range selection.order {
@@ -57,6 +63,45 @@ func buildNative(ctx context.Context, out, errOut io.Writer, selection packageSe
 		return fmt.Errorf("write build results: %w", err)
 	}
 	return nil
+}
+
+// needsStagedHostTools reports whether any selected recipe depends on a host package.
+func needsStagedHostTools(selection packageSelection) bool {
+	for _, id := range selection.order {
+		for _, dep := range selection.catalog[id.Name].dependencies {
+			if dep.Role == host {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// removeBuildRun restores private directory permissions before removing a failed run.
+func removeBuildRun(runDir string) error {
+	info, err := os.Lstat(runDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var chmodErr error
+	if info.IsDir() {
+		chmodErr = os.Chmod(runDir, 0o700)
+		if chmodErr == nil {
+			chmodErr = filepath.WalkDir(runDir, func(path string, entry os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if entry.IsDir() {
+					return os.Chmod(path, 0o700)
+				}
+				return nil
+			})
+		}
+	}
+	return errors.Join(chmodErr, os.RemoveAll(runDir))
 }
 
 // buildRoleDir returns a run-local directory for one package and role.
@@ -158,10 +203,7 @@ func runBuildStep(ctx context.Context, logs io.Writer, workDir, path string, arg
 	cmd.Args[0] = argv[0]
 	cmd.Dir, cmd.Env = workDir, env
 	cmd.Stdout, cmd.Stderr = logs, logs
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return stopBuildGroup(cmd.Process.Pid) }
-	// A failed step may leave a child holding the output pipe open.
-	cmd.WaitDelay = time.Second
+	setBuildProcessGroup(cmd)
 	if err := cmd.Run(); err != nil {
 		if cmd.ProcessState != nil {
 			err = errors.Join(err, stopBuildGroup(cmd.Process.Pid))
@@ -169,6 +211,22 @@ func runBuildStep(ctx context.Context, logs io.Writer, workDir, path string, arg
 		return errors.Join(err, ctx.Err())
 	}
 	return nil
+}
+
+// probeNativeCompiler runs cc -dumpmachine and terminates its process group on cancellation.
+func probeNativeCompiler(ctx context.Context, cc, path string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, cc, "-dumpmachine")
+	cmd.Env = []string{"PATH=" + path, "LC_ALL=C"}
+	cmd.Stderr = io.Discard
+	setBuildProcessGroup(cmd)
+	return cmd.Output()
+}
+
+// setBuildProcessGroup bounds pipe waits and kills descendants when a command is canceled.
+func setBuildProcessGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return stopBuildGroup(cmd.Process.Pid) }
+	cmd.WaitDelay = time.Second
 }
 
 // stopBuildGroup kills the recipe process group if any members are still present.
