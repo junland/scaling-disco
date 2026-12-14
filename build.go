@@ -39,7 +39,7 @@ func nativeCompiler(ctx context.Context, target string) (string, error) {
 	}
 	output, err := probeNativeCompiler(ctx, cc, os.Getenv("PATH"))
 	if err != nil {
-		return "", fmt.Errorf("query native compiler with cc -dumpmachine: %w", err)
+		return "", fmt.Errorf("query native compiler with cc -dumpmachine: %w", errors.Join(err, ctx.Err()))
 	}
 	triple := strings.TrimSpace(string(output))
 	if err := checkNativeTarget(runtime.GOARCH, triple, target); err != nil {

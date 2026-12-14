@@ -140,7 +140,12 @@ fixture-helper > message.h
 // seedBuildArchive writes a verified fixture into the digest cache.
 func seedBuildArchive(t *testing.T, cache string, entries ...archiveFixtureEntry) string {
 	t.Helper()
-	payload := gzipFixture(t, tarFixture(t, entries...))
+	return seedBuildBytes(t, cache, gzipFixture(t, tarFixture(t, entries...)))
+}
+
+// seedBuildBytes writes arbitrary source bytes into the digest cache.
+func seedBuildBytes(t *testing.T, cache string, payload []byte) string {
+	t.Helper()
 	digest := fmt.Sprintf("%x", sha256.Sum256(payload))
 	dir := filepath.Join(cache, "sha256")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -234,6 +239,9 @@ cp fixture-tool "$DESTDIR/usr/bin/fixture-tool"
 	if _, err := os.Stat(filepath.Join(hostStage, "usr", "bin", "fixture-tool")); err != nil {
 		t.Fatalf("host tool not staged: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(runDir, "archives")); !os.IsNotExist(err) {
+		t.Fatalf("private archives were retained after extraction: %v", err)
+	}
 }
 
 // TestBuildNativeStopsOnFailure verifies cleanup and that later steps do not run.
@@ -242,8 +250,10 @@ func TestBuildNativeStopsOnFailure(t *testing.T) {
 		name, script, diagnostic string
 	}{
 		{"failed", `printf 'partial' > "$DESTDIR/file"; exit 7`, "target:first:build: exit status 7"},
+		{"read-only output", `mkdir -p "$DESTDIR/lock/nested"; touch "$DESTDIR/lock/nested/file"; chmod 0555 "$DESTDIR/lock/nested" "$DESTDIR/lock"; chmod 0000 "$DESTDIR"; exit 7`, "target:first:build: exit status 7"},
 		{"canceled", `sleep 10 & printf '%s\n' "$!"; wait`, "target:first:build:"},
 		{"invalid archive", `printf 'ran build' > "$MARKER"`, "unpack target:second"},
+		{"empty gzip archive", `printf 'ran build' > "$MARKER"`, "unpack target:second"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -255,6 +265,8 @@ func TestBuildNativeStopsOnFailure(t *testing.T) {
 				secondDigest = seedBuildArchive(t, cache, archiveFixtureEntry{header: tar.Header{
 					Name: "link", Typeflag: tar.TypeSymlink, Linkname: "source",
 				}})
+			} else if tt.name == "empty gzip archive" {
+				secondDigest = seedBuildBytes(t, cache, gzipFixture(t, nil))
 			}
 			outDir := t.TempDir()
 			prior := filepath.Join(outDir, "build-prior")
@@ -289,6 +301,9 @@ func TestBuildNativeStopsOnFailure(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.diagnostic) || out.Len() != 0 {
 				t.Fatalf("want failure %q and no result, got %v, stdout=%q", tt.diagnostic, err, &out)
 			}
+			if strings.Contains(err.Error(), "clean up build run") {
+				t.Fatalf("failed build left unremovable files: %v", err)
+			}
 			if tt.name == "canceled" {
 				if !errors.Is(err, context.Canceled) || cancelLog.pid <= 0 {
 					t.Fatalf("did not cancel a running process group: %v, log=%q", err, cancelLog.buf.String())
@@ -306,10 +321,77 @@ func TestBuildNativeStopsOnFailure(t *testing.T) {
 				t.Errorf("prior run changed: %q, %v", data, err)
 			}
 			path := filepath.Join(cache, "sha256", valid)
-			if valid, err := verifyCacheEntry(path); err != nil || !valid {
+			if valid, err := verifyCacheEntry(context.Background(), path); err != nil || !valid {
 				t.Errorf("cached source changed: %t, %v", valid, err)
 			}
 		})
+	}
+}
+
+// TestBuildRejectsColonOutputWithHostTools verifies PATH-safe output paths before creating output.
+func TestBuildRejectsColonOutputWithHostTools(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "output:with-colon")
+	selection := packageSelection{
+		order: []packageID{{host, "helper"}, {target, "demo"}},
+		catalog: map[string]recipe{
+			"helper": {},
+			"demo":   {dependencies: []packageID{{host, "helper"}}},
+		},
+	}
+	err := buildNative(context.Background(), io.Discard, io.Discard, selection, "", "", root)
+	if err == nil || !strings.Contains(err.Error(), "PATH separator") {
+		t.Fatalf("expected PATH separator diagnostic, got %v", err)
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("rejected output directory was created: %v", err)
+	}
+}
+
+// TestNativeCompilerCancellation verifies that canceling compiler detection kills its child process.
+func TestNativeCompilerCancellation(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	cc := filepath.Join(dir, "cc")
+	script := fmt.Sprintf("#!/bin/sh\n/bin/sleep 10 &\necho $! > %q\nwait\n", pidFile)
+	if err := os.WriteFile(cc, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := nativeCompiler(ctx, "x86_64-linux-gnu")
+		done <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		pidBytes, err := os.ReadFile(pidFile)
+		if err == nil {
+			pid, parseErr := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+			if parseErr != nil {
+				t.Fatal(parseErr)
+			}
+			start := time.Now()
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("compiler probe returned %v after cancellation", err)
+				}
+				if time.Since(start) >= time.Second {
+					t.Fatalf("compiler cancellation took %s", time.Since(start))
+				}
+				assertBuildChildStopped(t, pid)
+				return
+			case <-time.After(time.Second):
+				t.Fatal("compiler probe did not stop promptly")
+			}
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("compiler wrapper did not start")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

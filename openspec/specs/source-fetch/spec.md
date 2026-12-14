@@ -45,3 +45,11 @@ The fetcher SHALL make a downloaded source available at its final cache path onl
 - **WHEN** the download fails, is incomplete or interrupted, or does not match the declared digest
 - **THEN** no final entry is created for that download
 - **AND** temporary files are cleaned up on handled failures and any previously verified entries remain usable
+
+#### Scenario: Source exceeds the download limit
+- **WHEN** a source response exceeds 1 GiB
+- **THEN** fetching fails and removes the temporary file without publishing a cache entry
+
+#### Scenario: Warm-cache verification is canceled
+- **WHEN** the operation is canceled while hashing an existing cache entry
+- **THEN** fetching exits non-zero without reporting a successful result

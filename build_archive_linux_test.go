@@ -101,6 +101,8 @@ func TestExtractBuildArchiveRejectsInvalidInput(t *testing.T) {
 		{"not gzip", "open gzip stream", raw},
 		{"corrupt header", "read tar header", gzipFixture(t, badHeader)},
 		{"truncated file", "unexpected EOF", gzipFixture(t, raw[:512+2])},
+		{"missing tar end markers", "missing its end markers", gzipFixture(t, raw[:1024])},
+		{"one tar end marker", "missing its end markers", gzipFixture(t, raw[:1536])},
 		{"trailing data", "unexpected data after end of tar archive", gzipFixture(t, append(bytes.Clone(raw), 1))},
 		{"corrupt gzip trailer", "invalid checksum", badTrailer},
 	} {

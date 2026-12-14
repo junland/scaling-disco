@@ -73,16 +73,20 @@ func extractBuildArchive(ctx context.Context, archive, dest string) (workDir str
 // unpackBuildTar confines archive entries to a fresh tree and limits expanded bytes and entries.
 func unpackBuildTar(input io.Reader, dest string, maxBytes int64, maxEntries int) error {
 	stream := &io.LimitedReader{R: input, N: maxBytes + 1}
-	tr := tar.NewReader(stream)
+	counted := &countingReader{Reader: stream}
+	tr := tar.NewReader(counted)
 	seen := make(map[string]bool)
 	entries := 0
 	for {
+		headerStart := counted.n
 		header, err := tr.Next()
 		if stream.N == 0 {
 			return fmt.Errorf("archive exceeds %d expanded bytes", maxBytes)
 		}
 		if err == io.EOF {
 			// Reading to gzip EOF also checks the stream checksum and size.
+			headerBytes := counted.n - headerStart
+			paddingStart := counted.n
 			err := checkTarPadding(stream)
 			if stream.N == 0 {
 				return fmt.Errorf("archive exceeds %d expanded bytes", maxBytes)
@@ -90,7 +94,7 @@ func unpackBuildTar(input io.Reader, dest string, maxBytes int64, maxEntries int
 			if err != nil {
 				return err
 			}
-			if maxBytes+1-stream.N < 1024 {
+			if headerBytes+counted.n-paddingStart < 1024 {
 				return errors.New("tar archive is missing its end markers")
 			}
 			return nil
@@ -123,6 +127,18 @@ func unpackBuildTar(input io.Reader, dest string, maxBytes int64, maxEntries int
 			return fmt.Errorf("extract tar entry %q: %w", header.Name, err)
 		}
 	}
+}
+
+type countingReader struct {
+	io.Reader
+	n int64
+}
+
+// Read counts bytes consumed from the tar stream.
+func (r *countingReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.n += int64(n)
+	return n, err
 }
 
 // validateGlobalPAXRecords rejects metadata that could redirect or reshape extracted entries.

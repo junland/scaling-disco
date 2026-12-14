@@ -28,6 +28,15 @@ The builder SHALL extract each source from the verified SHA-256 cache into a fre
 - **WHEN** a verified archive contains an unsafe path or unsupported entry
 - **THEN** the build fails without writing outside its source tree or running a recipe
 
+#### Scenario: Safe global PAX metadata
+- **WHEN** a verified gzip tar archive contains benign global PAX metadata, as in a Git archive
+- **THEN** the builder ignores that metadata and extracts the regular files and directories
+- **AND** it rejects global path, link, size, or sparse-file overrides
+
+#### Scenario: Missing tar end markers
+- **WHEN** a verified gzip stream contains no tar data or a tar archive without both end markers
+- **THEN** the build fails before running any recipe
+
 ### Requirement: Stage native package outputs in dependency order
 The builder SHALL run the selected graph's supported recipe steps in dependency order and stage each package's installation in a separate directory for its build role. It SHALL report the staged paths only on success and SHALL NOT merge the output into the host filesystem or a shared sysroot.
 
