@@ -7,7 +7,7 @@ Native builds currently leave each package in a separate staging directory. User
 ## What Changes
 
 - Add a command to assemble explicitly selected target packages from one successful build run into a new root filesystem directory.
-- Merge shared directories and preserve ordinary file and directory permission bits. Files use the assembling user's ownership.
+- Merge shared directories only when their permission bits agree. Preserve ordinary file and directory permission bits; files use the assembling user's ownership.
 - Reject duplicate file paths, incompatible file and directory paths, symlinks, and special files. Remove temporary output on failure and publish the root filesystem only after successful assembly.
 - Do not resolve runtime dependencies, download sources, rebuild packages, or create a bootable image.
 
