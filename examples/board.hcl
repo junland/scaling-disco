@@ -1,4 +1,4 @@
-target = "aarch64-linux-musl"
+target = "aarch64-linux-glibc"
 features = {
   tls = true
 }
