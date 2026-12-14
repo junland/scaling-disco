@@ -53,7 +53,7 @@ func TestVerifyCacheEntry(t *testing.T) {
 	if _, err := cacheEntryPath(cache, "../not-a-digest"); err == nil {
 		t.Fatal("expected invalid digest to fail")
 	}
-	if hit, err := verifyCacheEntry(path); hit || err != nil {
+	if hit, err := verifyCacheEntry(context.Background(), path); hit || err != nil {
 		t.Fatalf("missing entry = %t, %v", hit, err)
 	}
 	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
@@ -67,7 +67,7 @@ func TestVerifyCacheEntry(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			writeConfig(t, filepath.Dir(path), filepath.Base(path), tt.data)
-			hit, err := verifyCacheEntry(path)
+			hit, err := verifyCacheEntry(context.Background(), path)
 			if tt.diagnostic == "" {
 				if !hit || err != nil {
 					t.Fatalf("verified entry = %t, %v", hit, err)
@@ -89,11 +89,59 @@ func TestVerifyCacheEntry(t *testing.T) {
 	if err := os.Symlink(file, path); err != nil {
 		t.Fatal(err)
 	}
-	if hit, err := verifyCacheEntry(path); hit || err == nil || !strings.Contains(err.Error(), "not a regular file") {
+	if hit, err := verifyCacheEntry(context.Background(), path); hit || err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("expected symlink to be rejected, got %t, %v", hit, err)
 	}
 	if link, err := os.Readlink(path); err != nil || link != file {
 		t.Fatalf("lookup changed the link: %q, %v", link, err)
+	}
+}
+
+type cancelAfterRead struct {
+	cancel context.CancelFunc
+	read   bool
+}
+
+// Read cancels the context after returning one chunk.
+func (r *cancelAfterRead) Read(p []byte) (int, error) {
+	if r.read {
+		return 0, io.EOF
+	}
+	r.read = true
+	n := copy(p, "verified source")
+	r.cancel()
+	return n, nil
+}
+
+// TestHashSourceCancellation checks cancellation during cache hashing.
+func TestHashSourceCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	_, err := hashSource(ctx, &cancelAfterRead{cancel: cancel})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("hash continued after cancellation: %v", err)
+	}
+}
+
+// TestDownloadSourceSizeLimit checks that oversized responses are never published.
+func TestDownloadSourceSizeLimit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := io.WriteString(w, "123456"); err != nil {
+			t.Errorf("write test response: %v", err)
+		}
+	}))
+	defer server.Close()
+	cache := t.TempDir()
+	path := filepath.Join(cache, "sha256", strings.Repeat("a", 64))
+	err := downloadSource(context.Background(), server.Client(), server.URL, path, 5)
+	if err == nil || !strings.Contains(err.Error(), "download limit") {
+		t.Fatalf("expected size limit error, got %v", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("oversized source was published: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("temporary source was not cleaned: %v, %v", entries, err)
 	}
 }
 
