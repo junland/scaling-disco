@@ -21,7 +21,8 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run dispatches a CLI subcommand and returns its process exit code.
+// run dispatches a CLI subcommand. It returns 0 for success or help,
+// 2 for invalid usage, and 1 for command or output errors.
 func run(args []string, out, errOut io.Writer) int {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
 		if _, err := fmt.Fprintln(out, "Usage: scaling-disco {plan|fetch|build} [options] PACKAGE [PACKAGE ...]"); err != nil {
@@ -109,7 +110,8 @@ func reportError(errOut io.Writer, err error) int {
 	return 1
 }
 
-// writePlan lists resolved tasks with stable keys and dependencies without executing them.
+// writePlan lists tasks in dependency order with stable keys. It does not
+// fetch sources or run recipe commands.
 func writePlan(out io.Writer, machinePath, recipesDir string, requested []string) error {
 	selection, err := loadSelection(machinePath, recipesDir, requested)
 	if err != nil {
