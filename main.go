@@ -60,15 +60,7 @@ func run(args []string, out, errOut io.Writer) int {
 }
 
 func writePlan(out io.Writer, machinePath, recipesDir string, requested []string) error {
-	m, err := loadMachine(machinePath)
-	if err != nil {
-		return err
-	}
-	catalog, err := loadCatalog(recipesDir, m)
-	if err != nil {
-		return err
-	}
-	order, err := resolvePackages(catalog, requested)
+	selection, err := loadSelection(machinePath, recipesDir, requested)
 	if err != nil {
 		return err
 	}
@@ -76,13 +68,13 @@ func writePlan(out io.Writer, machinePath, recipesDir string, requested []string
 	var listing strings.Builder
 	keys := make(map[taskID]string)
 	buildHost := runtime.GOOS + "/" + runtime.GOARCH
-	for _, id := range order {
-		tasks, err := expandTasks(id, catalog[id.Name], m.Target)
+	for _, id := range selection.order {
+		tasks, err := expandTasks(id, selection.catalog[id.Name], selection.machine.Target)
 		if err != nil {
 			return err
 		}
 		for _, t := range tasks {
-			key, err := taskKey(t, m.Target, buildHost, keys)
+			key, err := taskKey(t, selection.machine.Target, buildHost, keys)
 			if err != nil {
 				return err
 			}

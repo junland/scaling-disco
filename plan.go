@@ -9,6 +9,28 @@ import (
 	"strings"
 )
 
+type packageSelection struct {
+	machine machine
+	catalog map[string]recipe
+	order   []packageID
+}
+
+func loadSelection(machinePath, recipesDir string, requested []string) (packageSelection, error) {
+	m, err := loadMachine(machinePath)
+	if err != nil {
+		return packageSelection{}, err
+	}
+	catalog, err := loadCatalog(recipesDir, m)
+	if err != nil {
+		return packageSelection{}, err
+	}
+	order, err := resolvePackages(catalog, requested)
+	if err != nil {
+		return packageSelection{}, err
+	}
+	return packageSelection{machine: m, catalog: catalog, order: order}, nil
+}
+
 func orderedPackages(ids []packageID) []packageID {
 	ids = slices.Clone(ids)
 	slices.SortFunc(ids, func(a, b packageID) int {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"net/url"
@@ -182,9 +183,9 @@ func decodeRecipe(block recipeBlock, ctx *hcl.EvalContext) (recipe, error) {
 	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return recipe{}, fmt.Errorf("%s: package %q source URL must be an absolute HTTP(S) URL", block.Source.Range, block.Name)
 	}
-	sum, err := hex.DecodeString(block.Source.SHA256)
-	if err != nil || len(sum) != 32 {
-		return recipe{}, fmt.Errorf("%s: package %q source SHA-256 must be 64 hex digits", block.Source.Range, block.Name)
+	digest, err := normalizeSHA256(block.Source.SHA256)
+	if err != nil {
+		return recipe{}, fmt.Errorf("%s: package %q source %w", block.Source.Range, block.Name, err)
 	}
 
 	deps := make([]packageID, 0, len(block.Deps))
@@ -203,9 +204,17 @@ func decodeRecipe(block recipeBlock, ctx *hcl.EvalContext) (recipe, error) {
 		return recipe{}, err
 	}
 	return recipe{
-		version: block.Version, source: source{block.Source.URL, hex.EncodeToString(sum)},
+		version: block.Version, source: source{block.Source.URL, digest},
 		dependencies: deps, template: preset, env: block.Env, tools: block.Tools,
 	}, nil
+}
+
+func normalizeSHA256(digest string) (string, error) {
+	sum, err := hex.DecodeString(digest)
+	if err != nil || len(sum) != sha256.Size {
+		return "", fmt.Errorf("SHA-256 must be 64 hex digits")
+	}
+	return hex.EncodeToString(sum), nil
 }
 
 func decodeTemplate(pkg string, block templateBlock, ctx *hcl.EvalContext) (buildTemplate, error) {
