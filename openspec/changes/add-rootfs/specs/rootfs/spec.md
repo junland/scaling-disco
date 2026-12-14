@@ -39,7 +39,7 @@ The assembler SHALL copy regular files and directories, preserve their ordinary 
 - **THEN** assembly fails without publishing a root filesystem
 
 ### Requirement: Publish only complete root filesystems
-The assembler SHALL require a destination that does not already exist. It SHALL publish the destination only after all selected packages are copied successfully and SHALL remove its temporary output after a handled failure.
+The assembler SHALL require a destination that does not already exist and SHALL reject an output path inside the build run. It SHALL publish the destination only after all selected packages are copied successfully and SHALL remove its temporary output after a handled failure.
 
 #### Scenario: Assembly succeeds
 - **WHEN** all selected package stages are valid and conflict-free
@@ -48,3 +48,7 @@ The assembler SHALL require a destination that does not already exist. It SHALL 
 #### Scenario: Assembly fails
 - **WHEN** validation or copying fails
 - **THEN** no partial destination is published and unrelated files and build runs remain unchanged
+
+#### Scenario: Output is inside the build run
+- **WHEN** the requested output path is inside the selected build run
+- **THEN** assembly fails without changing the build run
