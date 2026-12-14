@@ -261,11 +261,12 @@ func TestBuildNativeStopsOnFailure(t *testing.T) {
 			cache := t.TempDir()
 			valid := seedBuildArchive(t, cache, archiveFixtureEntry{tar.Header{Name: "source"}, "verified"})
 			secondDigest := valid
-			if tt.name == "invalid archive" {
+			switch tt.name {
+			case "invalid archive":
 				secondDigest = seedBuildArchive(t, cache, archiveFixtureEntry{header: tar.Header{
 					Name: "link", Typeflag: tar.TypeSymlink, Linkname: "source",
 				}})
-			} else if tt.name == "empty gzip archive" {
+			case "empty gzip archive":
 				secondDigest = seedBuildBytes(t, cache, gzipFixture(t, nil))
 			}
 			outDir := t.TempDir()
