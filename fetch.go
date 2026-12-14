@@ -127,7 +127,23 @@ func downloadSource(ctx context.Context, client *http.Client, rawURL, path strin
 	if err != nil {
 		return sourceHTTPError("request source", err)
 	}
-	defer resp.Body.Close()
+	body := resp.Body
+	closeBody := func() error {
+		if body == nil {
+			return nil
+		}
+		err := body.Close()
+		body = nil
+		if err != nil {
+			return sourceHTTPError("close source response", err)
+		}
+		return nil
+	}
+	defer func() {
+		if closeErr := closeBody(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("request source: HTTP status %d (expected 200)", resp.StatusCode)
 	}
@@ -147,8 +163,7 @@ func downloadSource(ctx context.Context, client *http.Client, rawURL, path strin
 	}()
 
 	hash := sha256.New()
-	_, copyErr := io.Copy(io.MultiWriter(temp, hash), resp.Body)
-	closeErr := temp.Close()
+	_, copyErr := io.Copy(io.MultiWriter(temp, hash), body)
 	if copyErr != nil {
 		var diskErr *os.PathError
 		if errors.As(copyErr, &diskErr) && diskErr.Path == temp.Name() {
@@ -157,7 +172,7 @@ func downloadSource(ctx context.Context, client *http.Client, rawURL, path strin
 			copyErr = sourceHTTPError("read source response", copyErr)
 		}
 	}
-	if err := errors.Join(copyErr, closeErr); err != nil {
+	if err := errors.Join(copyErr, temp.Close(), closeBody()); err != nil {
 		return err
 	}
 	if got, want := fmt.Sprintf("%x", hash.Sum(nil)), filepath.Base(path); got != want {

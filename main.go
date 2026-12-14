@@ -1,3 +1,4 @@
+// Package main plans embedded Linux builds and fetches verified sources.
 package main
 
 import (
@@ -21,17 +22,22 @@ func main() {
 
 func run(args []string, out, errOut io.Writer) int {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Fprintln(out, "Usage: scaling-disco {plan|fetch} [options] PACKAGE [PACKAGE ...]")
+		if _, err := fmt.Fprintln(out, "Usage: scaling-disco {plan|fetch} [options] PACKAGE [PACKAGE ...]"); err != nil {
+			return reportError(errOut, fmt.Errorf("write help: %w", err))
+		}
 		return 0
 	}
 	if len(args) == 0 || (args[0] != "plan" && args[0] != "fetch") {
-		fmt.Fprintln(errOut, "Expected the plan or fetch command. See scaling-disco --help.")
+		if _, err := fmt.Fprintln(errOut, "Expected the plan or fetch command. See scaling-disco --help."); err != nil {
+			return 1
+		}
 		return 2
 	}
 
 	fetch := args[0] == "fetch"
+	var usage strings.Builder
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	flags.SetOutput(errOut)
+	flags.SetOutput(&usage)
 	machine := flags.String("machine", "", "HCL machine file (required)")
 	recipes := flags.String("recipes", "", "directory of HCL package recipes (required)")
 	var cacheDir, cacheUsage string
@@ -40,17 +46,20 @@ func run(args []string, out, errOut io.Writer) int {
 		cacheUsage = " --cache DIR"
 	}
 	flags.Usage = func() {
-		fmt.Fprintf(flags.Output(), "Usage: scaling-disco %s --machine FILE --recipes DIR%s PACKAGE [PACKAGE ...]\n", flags.Name(), cacheUsage)
+		fmt.Fprintf(&usage, "Usage: scaling-disco %s --machine FILE --recipes DIR%s PACKAGE [PACKAGE ...]\n", flags.Name(), cacheUsage)
 		flags.PrintDefaults()
 	}
-	if err := flags.Parse(args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
+	parseErr := flags.Parse(args[1:])
+	if parseErr != nil || *machine == "" || *recipes == "" || (fetch && cacheDir == "") || flags.NArg() == 0 {
+		if parseErr == nil {
+			flags.Usage()
+		}
+		if _, err := io.WriteString(errOut, usage.String()); err != nil {
+			return 1
+		}
+		if errors.Is(parseErr, flag.ErrHelp) {
 			return 0
 		}
-		return 2
-	}
-	if *machine == "" || *recipes == "" || (fetch && cacheDir == "") || flags.NArg() == 0 {
-		flags.Usage()
 		return 2
 	}
 
@@ -63,17 +72,24 @@ func run(args []string, out, errOut io.Writer) int {
 		err = writePlan(out, *machine, *recipes, flags.Args())
 	}
 	if err != nil {
-		var diags hcl.Diagnostics
-		if errors.As(err, &diags) {
-			for _, diag := range diags {
-				fmt.Fprintln(errOut, diag.Error())
-			}
-		} else {
-			fmt.Fprintln(errOut, err)
-		}
-		return 1
+		return reportError(errOut, err)
 	}
 	return 0
+}
+
+func reportError(errOut io.Writer, err error) int {
+	var diags hcl.Diagnostics
+	if errors.As(err, &diags) {
+		for _, diag := range diags {
+			if _, err := fmt.Fprintln(errOut, diag.Error()); err != nil {
+				break
+			}
+		}
+	} else {
+		// If stderr is unavailable, the exit status still signals failure.
+		_, _ = fmt.Fprintln(errOut, err)
+	}
+	return 1
 }
 
 func writePlan(out io.Writer, machinePath, recipesDir string, requested []string) error {

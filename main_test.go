@@ -17,6 +17,23 @@ import (
 	"testing"
 )
 
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, errors.New("output unavailable")
+}
+
+func TestHelpWriteFailure(t *testing.T) {
+	var diagnostics bytes.Buffer
+	if code := run([]string{"--help"}, failingWriter{}, &diagnostics); code == 0 ||
+		!strings.Contains(diagnostics.String(), "write help: output unavailable") {
+		t.Fatalf("expected a help write failure, got %d: %s", code, &diagnostics)
+	}
+	if code := run([]string{"fetch", "--help"}, io.Discard, failingWriter{}); code == 0 {
+		t.Fatal("expected fetch help to fail when stderr cannot be written")
+	}
+}
+
 func TestPlanExample(t *testing.T) {
 	args := []string{"plan", "--machine", "examples/board.hcl", "--recipes", "examples/recipes"}
 	var out, diagnostics bytes.Buffer
@@ -138,13 +155,18 @@ func TestFetchCLI(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		var contents string
 		switch r.URL.Path {
 		case "/helper":
-			io.WriteString(w, helper)
+			contents = helper
 		case "/runtime":
-			io.WriteString(w, runtime)
+			contents = runtime
 		default:
 			http.NotFound(w, r)
+			return
+		}
+		if _, err := io.WriteString(w, contents); err != nil {
+			t.Errorf("write test response: %v", err)
 		}
 	}))
 	defer server.Close()

@@ -124,7 +124,9 @@ func TestCacheSourceTransfers(t *testing.T) {
 					w.Header().Set("Content-Encoding", tt.encoding)
 				}
 				w.WriteHeader(tt.status)
-				io.WriteString(w, tt.body)
+				if _, err := io.WriteString(w, tt.body); err != nil {
+					t.Errorf("write test response: %v", err)
+				}
 			}))
 			defer server.Close()
 			client := newFetchClient()
@@ -172,6 +174,35 @@ func TestCacheSourceTransfers(t *testing.T) {
 	}
 }
 
+type testRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f testRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+type failingResponseBody struct{ io.Reader }
+
+func (failingResponseBody) Close() error {
+	return errors.New("failed to close response")
+}
+
+func TestCacheSourceResponseCloseFailure(t *testing.T) {
+	const contents = "verified source"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
+	client := &http.Client{Transport: testRoundTripper(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: failingResponseBody{strings.NewReader(contents)}}, nil
+	})}
+	cache := t.TempDir()
+	path, err := cacheSource(context.Background(), client, cache, source{URL: "https://example.invalid", SHA256: digest})
+	if path != "" || err == nil || !strings.Contains(err.Error(), "close source response") {
+		t.Fatalf("expected a response close failure with no path, got %q, %v", path, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(cache, "sha256"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("failed download left cache files: %v, %v", entries, err)
+	}
+}
+
 func TestCacheSourcePublicationRace(t *testing.T) {
 	const contents = "verified source"
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
@@ -193,7 +224,9 @@ func TestCacheSourcePublicationRace(t *testing.T) {
 			return
 		}
 		winner <- info
-		io.WriteString(w, contents)
+		if _, err := io.WriteString(w, contents); err != nil {
+			t.Errorf("write test response: %v", err)
+		}
 	}))
 	defer server.Close()
 	client := newFetchClient()
